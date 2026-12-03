@@ -1,0 +1,155 @@
+name: Work From Anywhere (WFA) v3.1 Governance, Security & Multi-Stack QA
+
+on:
+  push:
+    branches: [main, staging, "dev/**", "riset/**", "hotfix/**"]
+  pull_request:
+    branches: [main, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  wfa-governance-gate:
+    name: WFA Mode Lock (dev/skripsi) & Monitoring Files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Core WFA Governance & Monitoring Files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in AGENTS.md PROJECT_STATUS.md PURSUIT_GOALS.md monitoring/ACTIVITY_LOG.jsonl monitoring/MONITORING_DASHBOARD.md monitoring/UPDATE_BACKLOG.md; do
+            if [ ! -f "$f" ]; then
+              echo "::error::[WFA v3.1] Berkas wajib tata kelola/monitoring '$f' tidak ditemukan."
+              exit 1
+            fi
+          done
+
+      - name: Enforce Active Mode Directory Lock & CSRF Form Guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_MODE=$(grep -oE 'ACTIVE_MODE:\*\*\s*`?[A-Z_]+`?' PROJECT_STATUS.md | head -n1 | sed -E 's/.*`?([A-Z_]+)`?/\1/')
+          HOTFIX_ACTIVE=$(grep -oE 'HOTFIX_ACTIVE:\*\*\s*`?(true|false)`?' PROJECT_STATUS.md | head -n1 | sed -E 's/.*`?(true|false)`?/\1/' || echo "false")
+          echo "[WFA v3.1] ACTIVE_MODE=$ACTIVE_MODE | HOTFIX_ACTIVE=$HOTFIX_ACTIVE"
+
+          if [ -z "$ACTIVE_MODE" ]; then
+            echo "::error::ACTIVE_MODE tidak terbaca pada PROJECT_STATUS.md"
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          else
+            if git rev-parse HEAD~1 >/dev/null 2>&1; then
+              CHANGED=$(git diff --name-only HEAD~1 HEAD)
+            else
+              CHANGED=""
+            fi
+          fi
+
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            if [ "$ACTIVE_MODE" = "SOFTWARE_DEVELOPMENT" ] && [[ "$path" =~ ^(riset|skripsi)/ ]]; then
+              echo "::error::[WFA v3.1] Pelanggaran Mode Lock (dev)! '$path' tidak boleh diubah saat ACTIVE_MODE=SOFTWARE_DEVELOPMENT."
+              exit 1
+            fi
+            if [ "$ACTIVE_MODE" = "RESEARCH_AND_THESIS" ] && [ "$HOTFIX_ACTIVE" != "true" ] && [[ "$path" =~ ^(app|src|database|mobile)/ ]]; then
+              echo "::error::[WFA v3.1] Pelanggaran Code Freeze (skripsi)! '$path' tidak boleh diubah saat HOTFIX_ACTIVE=false."
+              exit 1
+            fi
+            if [[ "$path" =~ ^(app|src)/.*\.(php|html|htm|twig|ejs|jsx|tsx|vue)$ ]] && [ -f "$path" ]; then
+              if grep -Eqi '<form[^>]*method[[:space:]]*=[[:space:]]*["'"'"']?post' "$path"; then
+                if ! grep -Eqi '(csrf|_token|csrf_token|csrf_field|X-CSRF-Token)' "$path"; then
+                  echo "::error::[WFA v3.1] Pelanggaran Standar CSRF! Form POST pada '$path' tidak memuat token CSRF."
+                  exit 1
+                fi
+              fi
+            fi
+          done <<< "$CHANGED"
+          echo "[WFA v3.1] Mode Lock & CSRF Form Guard passed."
+
+  zero-leakage-check:
+    name: Zero-Leakage & Sensitive File Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks Secret Scanner
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+
+      - name: Verify No Tracked Sensitive Filenames
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' path; do
+            filename="${path##*/}"
+            case "$filename" in
+              .env|.env.*|credentials.json|id_rsa*|*.key|*.pem)
+                case "$filename" in
+                  .env.example|.env.sample|.env.template|.env.dist)
+                    continue
+                    ;;
+                esac
+                echo "::error::Tracked sensitive filename detected: $path"
+                found=1
+                ;;
+            esac
+          done < <(git ls-files -z)
+          if ((found)); then
+            exit 1
+          fi
+          echo 'Zero tracked sensitive filenames verified.'
+
+  multi-stack-syntax-check:
+    name: Multi-Stack Automated Sanity Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check PHP Files (If Present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' php_files < <(find . -type f -name '*.php' -not -path './vendor/*' -print0)
+          if (( ${#php_files[@]} > 0 )); then
+            sudo apt-get update -qq && sudo apt-get install -y -qq php-cli >/dev/null
+            printf '%s\0' "${php_files[@]}" | xargs -0 -n 1 php -l
+          else
+            echo 'No PHP files detected; skipping PHP lint.'
+          fi
+
+      - name: Check Python Files (If Present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' py_files < <(find . -type f -name '*.py' -not -path './.venv/*' -not -path './venv/*' -print0)
+          if (( ${#py_files[@]} > 0 )); then
+            python3 -m py_compile "${py_files[@]}"
+            echo 'Python syntax check passed.'
+          else
+            echo 'No Python files detected; skipping Python syntax check.'
+          fi
+
+      - name: Check Node/JS Project (If package.json Present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "app/package.json" ] || [ -f "package.json" ]; then
+            echo 'Node/JS project detected. Ensure lockfile & lint/typecheck run in project-specific CI step.'
+          else
+            echo 'No package.json detected; skipping Node notice.'
+          fi

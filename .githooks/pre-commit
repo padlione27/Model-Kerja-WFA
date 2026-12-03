@@ -1,0 +1,11 @@
+#!/bin/sh
+# Work From Anywhere (WFA) v3.1 — Pre-Commit Governance Hook
+echo "[AG | WFA v3.1] Menjalankan pemeriksaan kepatuhan pra-commit..."
+if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "./scripts/check-governance.ps1"
+elif command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -ExecutionPolicy Bypass -File "./scripts/check-governance.ps1"
+else
+    echo "[AG | WFA v3.1] Peringatan: PowerShell tidak tersedia untuk check-governance.ps1; pastikan CI Gate lolos."
+    exit 0
+fi

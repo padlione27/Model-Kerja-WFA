@@ -1,0 +1,42 @@
+# ==============================================================================
+# Dual-Track PHP-MySQL-PWA — Referensi Keamanan Nginx (nginx.conf.example)
+# Gunakan di dalam blok server { ... } karena Nginx TIDAK membaca .htaccess!
+# ==============================================================================
+
+# 1. Security Headers Standar
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+# 2. Blokir Berkas Tersembunyi & Konfigurasi (.env, .git, .github, kecuali .well-known untuk TWA/SSL)
+location ~ /\.(?!well-known) {
+    deny all;
+    return 404;
+}
+
+# 3. Blokir Direktori Internal, Riset, Skripsi, Database, & Tata Kelola
+location ~* ^/(database|riset|skripsi|gates|profiles|scripts|vendor|logs|config|src|app/Config|app/Models)/ {
+    deny all;
+    return 404;
+}
+
+# 4. Blokir Dump SQL, Backup, Log, Skrip, & Dokumen Internal
+location ~* \.(sql|bak|old|log|rar|zip|md|ps1|sh|lock|yml|yaml)$ {
+    deny all;
+    return 404;
+}
+
+# 5. Blokir Eksekusi Script di Folder Uploads (Mitigasi Malware Upload)
+location ~* ^/uploads/.*\.(php|phar|phtml|pl|py|sh|cgi)$ {
+    deny all;
+    return 404;
+}
+
+# 6. Kepatuhan UU No. 27/2022 PDP: Blokir Akses Langsung Dokumen Privat
+# Sajikan berkas privat pengguna melalui endpoint terautentikasi (mis. /berkas.php?id=...)
+# yang memverifikasi kepemilikan/role (Anti-IDOR).
+# location ~* ^/uploads/private/ {
+#     deny all;
+#     return 404;
+# }
